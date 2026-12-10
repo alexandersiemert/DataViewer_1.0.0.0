@@ -1,11 +1,8 @@
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Platform.Storage;
-using ScottPlot.Avalonia;
 using Siemert.DataViewer.Core.Io;
 using Siemert.DataViewer.Core.Model;
 using Siemert.DataViewer.Core.Protocol;
-using Siemert.DataViewer.Core.Units;
 
 namespace Siemert.DataViewer.Desktop;
 
@@ -21,7 +18,7 @@ internal sealed class ViewerWindow : Window
         TextWrapping = Avalonia.Media.TextWrapping.Wrap
     };
     private readonly UsbReadPanel _usb = new();
-    private readonly AvaPlot _plot = new();
+    private readonly RecordingPlot _plot = new();
     private RecordingInput? _input;
     private bool _busy;
 
@@ -85,22 +82,10 @@ internal sealed class ViewerWindow : Window
         SetBusy(true);
         try
         {
-            IReadOnlyList<IStorageFile> files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            if (await ViewerFiles.OpenAsync(StorageProvider) is { } opened)
             {
-                Title = "Aufzeichnung öffnen",
-                FileTypeFilter = [new FilePickerFileType("Loggerdateien") { Patterns = ["*.lgd", "*.txt", "*.sdvlog"] }]
-            });
-
-            if (files.Count == 0)
-            {
-                return;
+                ApplyInput(opened.Input, opened.Label);
             }
-
-            string path = files[0].TryGetLocalPath()
-                ?? throw new IOException("Bitte zuerst eine lokale Kopie der Datei speichern.");
-            _status.Text = "Lade " + Path.GetFileName(path) + " …";
-            RecordingInput loaded = await Task.Run(() => RecordingInput.OpenAsync(path));
-            ApplyInput(loaded, Path.GetFileName(path));
         }
         catch (Exception ex)
         {
@@ -139,29 +124,8 @@ internal sealed class ViewerWindow : Window
 
     private void Render()
     {
-        _plot.Plot.Clear();
         _export.IsEnabled = !_busy && Selected is not null;
-        if (_input is not { } source || Selected is not { } recording || recording.Samples.Count == 0)
-        {
-            _plot.Refresh();
-            return;
-        }
-
-        var sample = recording.Samples;
-        double[] x = sample.Select(s => s.TimeSeconds).ToArray();
-        (string label, double[] y) = _channel.SelectedIndex switch
-        {
-            1 => ("Höhe (m)", sample.Select(s => source.Reference.ToAltitudeMeters(s.PressureHpa, s.TemperatureC)).ToArray()),
-            2 => ("Temperatur (°C)", sample.Select(s => s.TemperatureC).ToArray()),
-            3 => ("Beschleunigung (g)", sample.Select(s => s.AccMagnitude).ToArray()),
-            _ => ("Druck (hPa)", sample.Select(s => s.PressureHpa).ToArray())
-        };
-
-        _plot.Plot.Add.Scatter(x, y).MarkerSize = x.Length == 1 ? 5 : 0;
-        _plot.Plot.XLabel("Zeit seit Aufnahmebeginn (s)");
-        _plot.Plot.YLabel(label);
-        _plot.Plot.Axes.AutoScale();
-        _plot.Refresh();
+        _plot.Show(_input, Selected, _channel.SelectedIndex);
     }
 
     private async Task ExportAsync()
@@ -174,29 +138,11 @@ internal sealed class ViewerWindow : Window
         SetBusy(true);
         try
         {
-            IStorageFile? file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            if (await ViewerFiles.ExportAsync(StorageProvider, source, recording,
+                    _recordings.SelectedIndex + 1) is { } fileName)
             {
-                Title = "Messwerte exportieren",
-                SuggestedFileName = $"aufnahme-{_recordings.SelectedIndex + 1}.csv",
-                DefaultExtension = "csv",
-                FileTypeChoices = [new FilePickerFileType("CSV") { Patterns = ["*.csv"] }]
-            });
-            if (file is null)
-            {
-                return;
+                _status.Text = "Exportiert: " + fileName;
             }
-
-            string csv = await Task.Run(() => CsvExporter.Build(recording, source.Device,
-                source.Reference, UnitSystem.Metric, CsvFlavor.International, "2.0 Experiment"));
-            await using Stream output = await file.OpenWriteAsync();
-            if (output.CanSeek)
-            {
-                output.SetLength(0);
-            }
-
-            await using var writer = new StreamWriter(output);
-            await writer.WriteAsync(csv);
-            _status.Text = "Exportiert: " + file.Name;
         }
         catch (Exception ex)
         {

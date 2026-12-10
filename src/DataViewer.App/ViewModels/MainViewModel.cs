@@ -3,7 +3,6 @@ using System.IO;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
-using Microsoft.Win32;
 using Siemert.DataViewer.App.Services;
 using Siemert.DataViewer.Core.Analysis;
 using Siemert.DataViewer.Core.Device;
@@ -894,21 +893,15 @@ public sealed class MainViewModel : ObservableObject
 
     private void OpenFile()
     {
-        var dlg = new OpenFileDialog
-        {
-            Title = "Aufzeichnung öffnen",
-            Filter = "SIEMERT-Aufzeichnung (*.sdvlog)|*.sdvlog|Alle Dateien (*.*)|*.*"
-        };
-
-        if (dlg.ShowDialog() != true)
-        {
-            return;
-        }
-
         try
         {
-            SdvDocument doc = SdvLogFile.Load(dlg.FileName);
-            LoadData(doc.Data, doc.Device, dlg.FileName);
+            if (WpfRecordingFiles.Open() is not { } opened)
+            {
+                return;
+            }
+
+            var (doc, path) = opened;
+            LoadData(doc.Data, doc.Device, path);
 
             if (!doc.IntegrityVerified && doc.IntegrityMessage is not null)
             {
@@ -919,7 +912,7 @@ public sealed class MainViewModel : ObservableObject
                 Notify(NoticeLevel.Success, "Datei geladen, Prüfsumme der Rohdaten bestätigt.");
             }
 
-            StatusText = Path.GetFileName(dlg.FileName);
+            StatusText = Path.GetFileName(path);
         }
         catch (Exception ex)
         {
@@ -930,20 +923,14 @@ public sealed class MainViewModel : ObservableObject
 
     private void ImportRaw()
     {
-        var dlg = new OpenFileDialog
-        {
-            Title = "Rohdaten einlesen",
-            Filter = "Rohdaten (*.lgd;*.txt)|*.lgd;*.txt|Alle Dateien (*.*)|*.*"
-        };
-
-        if (dlg.ShowDialog() != true)
-        {
-            return;
-        }
-
         try
         {
-            RecordingInput source = RecordingInput.DecodeRaw(File.ReadAllText(dlg.FileName));
+            if (WpfRecordingFiles.ImportRaw() is not { } opened)
+            {
+                return;
+            }
+
+            var (source, path) = opened;
             if (!source.HasContent)
             {
                 string detail = string.Join(Environment.NewLine, source.Data.Messages.Select(m => m.Text));
@@ -953,8 +940,8 @@ public sealed class MainViewModel : ObservableObject
                 return;
             }
 
-            LoadData(source.Data, source.Device, dlg.FileName);
-            StatusText = Path.GetFileName(dlg.FileName);
+            LoadData(source.Data, source.Device, path);
+            StatusText = Path.GetFileName(path);
             Notify(source.Data.HasErrors || source.Data.HasWarnings ? NoticeLevel.Warning : NoticeLevel.Success,
                 $"{source.Data.Recordings.Count} Aufnahme(n) und {source.Data.Events.Count} Ereignis(se) geladen.");
         }
@@ -992,32 +979,18 @@ public sealed class MainViewModel : ObservableObject
             return;
         }
 
-        var dlg = new SaveFileDialog
-        {
-            Title = "Nur diese Aufnahme speichern",
-            Filter = "SIEMERT-Aufzeichnung (*.sdvlog)|*.sdvlog",
-            FileName = BuildFileName(SdvLogFile.Extension),
-            InitialDirectory = Settings.LastExportFolder ?? string.Empty
-        };
-        if (dlg.ShowDialog() != true)
-        {
-            return;
-        }
-
         try
         {
-            string source = _currentFilePath is not null
-                ? Path.GetFileName(_currentFilePath)
-                : LoadedDevice?.Source ?? "Auslesevorgang";
-            SdvLogFile.SaveRecording(
-                dlg.FileName, LoadedDevice, recording, _data, Reference, AppInfo.Version, source,
-                "Einzelne Aufnahme " + recording.DisplayName + " aus " + source + ". " +
-                "Enthalten ist der unveränderte Rohausschnitt dieser Aufnahme sowie Gerätekopf " +
-                "und Betriebsereignisse des Auszugs.");
-            Settings.LastExportFolder = Path.GetDirectoryName(dlg.FileName);
+            string? path = WpfRecordingFiles.SaveSelected(CurrentFileData(), recording, Settings.LastExportFolder);
+            if (path is null)
+            {
+                return;
+            }
+
+            Settings.LastExportFolder = Path.GetDirectoryName(path);
             Settings.Save();
             Notify(NoticeLevel.Success,
-                $"Gespeichert: {Path.GetFileName(dlg.FileName)} " +
+                $"Gespeichert: {Path.GetFileName(path)} " +
                 $"({recording.Samples.Count} Messpunkte, Rohausschnitt {recording.RawSegment.Length} Zeichen).");
         }
         catch (Exception ex)
@@ -1032,26 +1005,18 @@ public sealed class MainViewModel : ObservableObject
 
     private void SaveFile()
     {
-        var dlg = new SaveFileDialog
-        {
-            Title = "Aufzeichnung speichern",
-            Filter = "SIEMERT-Aufzeichnung (*.sdvlog)|*.sdvlog",
-            FileName = BuildFileName(SdvLogFile.Extension),
-            InitialDirectory = Settings.LastExportFolder ?? string.Empty
-        };
-
-        if (dlg.ShowDialog() != true)
-        {
-            return;
-        }
-
         try
         {
-            SdvLogFile.Save(dlg.FileName, LoadedDevice, _data, Reference, AppInfo.Version);
-            _currentFilePath = dlg.FileName;
-            Settings.LastExportFolder = Path.GetDirectoryName(dlg.FileName);
+            string? path = WpfRecordingFiles.Save(CurrentFileData(), SelectedRecording?.Recording, Settings.LastExportFolder);
+            if (path is null)
+            {
+                return;
+            }
+
+            _currentFilePath = path;
+            Settings.LastExportFolder = Path.GetDirectoryName(path);
             Settings.Save();
-            Notify(NoticeLevel.Success, "Gespeichert: " + Path.GetFileName(dlg.FileName));
+            Notify(NoticeLevel.Success, "Gespeichert: " + Path.GetFileName(path));
         }
         catch (Exception ex)
         {
@@ -1067,31 +1032,18 @@ public sealed class MainViewModel : ObservableObject
             return;
         }
 
-        var dlg = new SaveFileDialog
-        {
-            Title = "Als CSV exportieren",
-            Filter = "CSV, international (*.csv)|*.csv|CSV für deutsches Excel (*.csv)|*.csv",
-            FilterIndex = Settings.CsvFlavor == CsvFlavor.International ? 1 : 2,
-            FileName = BuildFileName(".csv"),
-            InitialDirectory = Settings.LastExportFolder ?? string.Empty
-        };
-
-        if (dlg.ShowDialog() != true)
-        {
-            return;
-        }
-
-        CsvFlavor flavor = dlg.FilterIndex == 2 ? CsvFlavor.GermanExcel : CsvFlavor.International;
-
         try
         {
-            CsvExporter.Save(dlg.FileName, SelectedRecording.Recording, LoadedDevice, Reference,
-                Settings.UnitSystem, flavor, AppInfo.Version);
+            if (WpfRecordingFiles.ExportCsv(CurrentFileData(), SelectedRecording.Recording,
+                    Settings.UnitSystem, Settings.CsvFlavor, Settings.LastExportFolder) is not { } exported)
+            {
+                return;
+            }
 
-            Settings.CsvFlavor = flavor;
-            Settings.LastExportFolder = Path.GetDirectoryName(dlg.FileName);
+            Settings.CsvFlavor = exported.Flavor;
+            Settings.LastExportFolder = Path.GetDirectoryName(exported.Path);
             Settings.Save();
-            Notify(NoticeLevel.Success, "Exportiert: " + Path.GetFileName(dlg.FileName));
+            Notify(NoticeLevel.Success, "Exportiert: " + Path.GetFileName(exported.Path));
         }
         catch (Exception ex)
         {
@@ -1100,20 +1052,7 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
-    private string BuildFileName(string extension)
-    {
-        string device = LoadedDevice is not null ? $"{LoadedDevice.Model}_{LoadedDevice.SerialNumber}" : "Aufzeichnung";
-        string when = SelectedRecording?.Recording.StartTime?.ToString("yyyyMMdd_HHmmss")
-                      ?? DateTime.Now.ToString("yyyyMMdd_HHmmss");
-
-        string name = $"{device}_{when}{extension}";
-        foreach (char c in Path.GetInvalidFileNameChars())
-        {
-            name = name.Replace(c, '_');
-        }
-
-        return name;
-    }
+    private SavedRecordingData CurrentFileData() => new(LoadedDevice, _data, Reference, _currentFilePath);
 
     // ------------------------------------------------------------------ Daten übernehmen
 

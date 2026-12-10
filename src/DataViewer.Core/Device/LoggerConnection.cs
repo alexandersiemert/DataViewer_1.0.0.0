@@ -1,46 +1,10 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Globalization;
-using System.IO.Ports;
 using System.Text;
 using Siemert.DataViewer.Core.Model;
 using Siemert.DataViewer.Core.Protocol;
 
 namespace Siemert.DataViewer.Core.Device;
-
-public sealed record ReadProgress(
-    string Phase,
-    long CharsReceived,
-    long? EstimatedTotal,
-    TimeSpan Elapsed,
-    TimeSpan? EstimatedRemaining)
-{
-    /// <summary>
-    /// Fortschritt 0..1, oder null solange keine Schaetzung moeglich ist. Der Wert wird bei 0,99
-    /// gedeckelt, weil die vom Geraet angekuendigte Laenge nur eine Untergrenze ist.
-    /// </summary>
-    public double? Fraction => EstimatedTotal is > 0
-        ? Math.Min(0.99, (double)CharsReceived / EstimatedTotal.Value)
-        : null;
-}
-
-/// <summary>Ergebnis eines Auslesevorgangs, vor jeder Auswertung.</summary>
-public sealed class ReadoutResult
-{
-    /// <summary>Die vollstaendige Antwort des Geraets, unveraendert.</summary>
-    public required string RawResponse { get; init; }
-
-    /// <summary>Nur die Nutzdaten (ohne Echo, Adressen und Geraetekopf).</summary>
-    public required string Payload { get; init; }
-
-    /// <summary>Der Geraetekopf, sofern die Antwort einen enthielt.</summary>
-    public DeviceInfo? DeviceInfo { get; init; }
-
-    public int? StartAddress { get; init; }
-
-    public int? EndAddress { get; init; }
-
-    public TimeSpan Duration { get; init; }
-}
 
 /// <summary>
 /// Serielle Verbindung zu einem SI-TL1.
@@ -68,10 +32,10 @@ public sealed class ReadoutResult
 public sealed class LoggerConnection : IDisposable
 {
     /// <summary>So lange muss Funkstille herrschen, damit die Uebertragung als beendet gilt.</summary>
-    public static readonly TimeSpan QuietPeriod = TimeSpan.FromMilliseconds(2000);
+    public static readonly TimeSpan QuietPeriod = LoggerTransfer.QuietPeriod;
 
     /// <summary>So lange wird auf das erste Zeichen gewartet.</summary>
-    public static readonly TimeSpan FirstByteTimeout = TimeSpan.FromSeconds(5);
+    public static readonly TimeSpan FirstByteTimeout = LoggerTransfer.FirstByteTimeout;
 
     private const int PollIntervalMs = 20;
 
@@ -84,28 +48,28 @@ public sealed class LoggerConnection : IDisposable
     /// <summary>Wartezeit auf die Antwort je Anmeldeversuch.</summary>
     private const int HandshakeReplyDelayMs = 250;
 
-    private readonly SerialPort _port;
-    private readonly List<string> _portErrors = [];
+    private readonly ILoggerTransport _port;
+    private readonly LoggerTransfer _transfer;
+    private readonly ConcurrentQueue<string> _portErrors = new();
     private bool _disposed;
 
     /// <summary>Das Geraet hat sich mit '?' gemeldet und nimmt Befehle an.</summary>
     private bool _ready;
 
-    public LoggerConnection(string portName)
+    public LoggerConnection(string portName) : this(new SerialLoggerTransport(portName))
     {
-        PortName = portName;
-        _port = new SerialPort(portName, LoggerProtocol.BaudRate, Parity.None, 8, StopBits.One)
-        {
-            ReadBufferSize = 1 << 20,
-            WriteBufferSize = 4096,
-            ReadTimeout = 1000,
-            WriteTimeout = 1000
-        };
-
-        _port.ErrorReceived += OnErrorReceived;
     }
 
-    public string PortName { get; }
+    internal LoggerConnection(ILoggerTransport transport)
+    {
+        _port = transport;
+        _port.ErrorReceived += OnErrorReceived;
+        _transfer = new LoggerTransfer(_port, _portErrors.ToArray);
+    }
+
+    public string PortName => _port.Name;
+
+    public static readonly TimeSpan DrainLimit = LoggerTransfer.DrainLimit;
 
     public bool IsOpen => !_disposed && _port.IsOpen;
 
@@ -145,8 +109,7 @@ public sealed class LoggerConnection : IDisposable
             }
         }
 
-        _port.DiscardInBuffer();
-        _port.DiscardOutBuffer();
+        _port.DiscardBuffers();
         _portErrors.Clear();
 
         // Ein frisch geoeffneter Anschluss sagt nichts ueber das Geraet aus - die Anmeldung
@@ -185,8 +148,7 @@ public sealed class LoggerConnection : IDisposable
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            _port.DiscardInBuffer();
-            _port.DiscardOutBuffer();
+            _port.DiscardBuffers();
             _port.Write(LoggerProtocol.CommandPing);
 
             await Task.Delay(HandshakeReplyDelayMs, cancellationToken).ConfigureAwait(false);
@@ -230,8 +192,7 @@ public sealed class LoggerConnection : IDisposable
         }
     }
 
-    private void OnErrorReceived(object sender, SerialErrorReceivedEventArgs e) =>
-        _portErrors.Add(e.EventType.ToString());
+    private void OnErrorReceived(string error) => _portErrors.Enqueue(error);
 
     /// <summary>Liest den Geraetekopf (Befehl 'I').</summary>
     public async Task<DeviceInfo> ReadInfoAsync(CancellationToken cancellationToken = default)
@@ -310,8 +271,7 @@ public sealed class LoggerConnection : IDisposable
 
     private async Task<string> SendOnceAsync(string command, CancellationToken cancellationToken)
     {
-        _port.DiscardInBuffer();
-        _port.DiscardOutBuffer();
+        _port.DiscardBuffers();
         _port.Write(command);
 
         var sw = Stopwatch.StartNew();
@@ -402,8 +362,7 @@ public sealed class LoggerConnection : IDisposable
         _ready = false;
         await EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
 
-        _port.DiscardInBuffer();
-        _port.DiscardOutBuffer();
+        _port.DiscardBuffers();
         _port.Write(LoggerCommands.BuildSetClock(target));
 
         // Dem Geraet Zeit zum Uebernehmen geben, danach zurueckgelesen und geprueft.
@@ -457,55 +416,7 @@ public sealed class LoggerConnection : IDisposable
         string response = await TransferAsync(command, progress, cancellationToken).ConfigureAwait(false);
         sw.Stop();
 
-        string[] lines = response.Split(["\r\n"], StringSplitOptions.None);
-
-        int? start = null;
-        int? end = null;
-        DeviceInfo? info = null;
-        int payloadLine = 0;
-
-        if (lines.Length > 0 && TryParseAddress(lines[0], out int s))
-        {
-            start = s;
-            payloadLine = 1;
-        }
-
-        if (lines.Length > payloadLine && TryParseAddress(lines[payloadLine], out int e))
-        {
-            end = e;
-            payloadLine++;
-        }
-
-        // Der naechste Block ist der Geraetekopf - der wurde frueher einfach weggeworfen,
-        // obwohl er Modell, Seriennummer und Produktionsdatum enthaelt.
-        if (lines.Length > payloadLine &&
-            lines[payloadLine].Length == LoggerProtocol.HeaderHexLength &&
-            !lines[payloadLine].Contains(LoggerProtocol.MarkerRecordingStart, StringComparison.Ordinal))
-        {
-            if (HeaderParser.TryParse(lines[payloadLine], out DeviceInfo? parsed, out _))
-            {
-                info = parsed;
-                info!.Source = PortName;
-            }
-
-            payloadLine++;
-        }
-
-        var payload = new StringBuilder();
-        for (int i = payloadLine; i < lines.Length; i++)
-        {
-            payload.Append(lines[i]);
-        }
-
-        return new ReadoutResult
-        {
-            RawResponse = response,
-            Payload = payload.ToString(),
-            DeviceInfo = info,
-            StartAddress = start,
-            EndAddress = end,
-            Duration = sw.Elapsed
-        };
+        return ReadoutEnvelope.Parse(response, PortName, sw.Elapsed);
     }
 
     private async Task<string> TransferAsync(
@@ -531,7 +442,7 @@ public sealed class LoggerConnection : IDisposable
 
         try
         {
-            response = await TransferOnceAsync(command, progress, cancellationToken).ConfigureAwait(false);
+            response = await _transfer.ReadAsync(command, progress, cancellationToken).ConfigureAwait(false);
 
             if (HasPayload(response, command) || justSignedIn)
             {
@@ -556,236 +467,7 @@ public sealed class LoggerConnection : IDisposable
             throw new LoggerTimeoutException(NotAnsweringMessage(PortName));
         }
 
-        return await TransferOnceAsync(command, progress, cancellationToken).ConfigureAwait(false);
-    }
-
-    private async Task<string> TransferOnceAsync(
-        string command,
-        IProgress<ReadProgress>? progress,
-        CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        _port.DiscardInBuffer();
-        _port.DiscardOutBuffer();
-
-        cancellationToken.ThrowIfCancellationRequested();
-        _port.Write(command);
-
-        return await ReceiveWithDrainAsync(
-            () => ReceivePayloadAsync(progress, cancellationToken),
-            () => DrainAsync(progress), cancellationToken).ConfigureAwait(false);
-    }
-
-    // Der Logger sendet nach einem Abbruch weiter. Sowohl die Prüfung in der Schleife als auch
-    // ein Abbruch des Wartens zwischen zwei Leseversuchen müssen denselben Aufräumpfad nehmen.
-    internal static async Task<T> ReceiveWithDrainAsync<T>(
-        Func<Task<T>> receive, Func<Task> drain, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await receive().ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            try
-            {
-                await drain().ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is IOException or InvalidOperationException)
-            {
-                // Ein inzwischen entfernter Anschluss kann nicht mehr geleert werden.
-            }
-
-            throw;
-        }
-    }
-
-    private async Task<string> ReceivePayloadAsync(
-        IProgress<ReadProgress>? progress, CancellationToken cancellationToken)
-    {
-        var buffer = new StringBuilder(1 << 16);
-        var sw = Stopwatch.StartNew();
-
-        TimeSpan lastData = sw.Elapsed;
-        long? estimatedTotal = null;
-        bool headerSeen = false;
-        string phase = "Verbindung wird aufgebaut";
-
-        while (true)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            string chunk;
-            try
-            {
-                chunk = _port.ReadExisting();
-            }
-            catch (InvalidOperationException ex)
-            {
-                throw new LoggerProtocolException(
-                    $"Die Verbindung zu {PortName} wurde während der Übertragung unterbrochen.", ex);
-            }
-
-            if (chunk.Length > 0)
-            {
-                buffer.Append(chunk);
-                lastData = sw.Elapsed;
-                phase = "Daten werden gelesen";
-
-                if (!headerSeen && estimatedTotal is null)
-                {
-                    estimatedTotal = TryEstimateTotal(buffer, out headerSeen);
-                }
-
-                progress?.Report(BuildProgress(phase, buffer.Length, estimatedTotal, sw.Elapsed));
-            }
-            else
-            {
-                TimeSpan quiet = sw.Elapsed - lastData;
-
-                if (buffer.Length == 0)
-                {
-                    if (sw.Elapsed > FirstByteTimeout)
-                    {
-                        throw new LoggerTimeoutException(
-                            $"Das Gerät an {PortName} antwortet nicht. Bitte Verbindung und Einschaltzustand prüfen.");
-                    }
-                }
-                else if (quiet >= QuietPeriod)
-                {
-                    break;
-                }
-            }
-
-            await Task.Delay(PollIntervalMs, cancellationToken).ConfigureAwait(false);
-        }
-
-        sw.Stop();
-        progress?.Report(new ReadProgress("Fertig", buffer.Length, buffer.Length, sw.Elapsed, TimeSpan.Zero));
-
-        if (_portErrors.Count > 0)
-        {
-            throw new LoggerProtocolException(
-                "Auf der seriellen Schnittstelle sind Übertragungsfehler aufgetreten (" +
-                string.Join(", ", _portErrors.Distinct()) +
-                "). Die Daten sind möglicherweise unvollständig.");
-        }
-
-        return buffer.ToString();
-    }
-
-    /// <summary>
-    /// Höchstdauer, die nach einem Abbruch auf das Leerlaufen der Leitung gewartet wird.
-    /// </summary>
-    /// <remarks>
-    /// Großzügig bemessen, weil das Gerät einen einmal begonnenen Speicherauszug vollständig
-    /// sendet. Ein vorzeitiges Schließen des Anschlusses würde den Logger für die nächsten
-    /// Sekunden scheinbar tot wirken lassen: Er sendet dann noch Daten, während die Anwendung
-    /// bereits auf eine Antwort wartet.
-    /// </remarks>
-    public static readonly TimeSpan DrainLimit = TimeSpan.FromSeconds(90);
-
-    /// <summary>Liest verbleibende Daten weg und verwirft sie, bis die Leitung ruhig ist.</summary>
-    private async Task DrainAsync(IProgress<ReadProgress>? progress)
-    {
-        if (!_port.IsOpen)
-        {
-            return;
-        }
-
-        var sw = Stopwatch.StartNew();
-        TimeSpan lastData = sw.Elapsed;
-        long discarded = 0;
-
-        while (sw.Elapsed < DrainLimit)
-        {
-            string chunk;
-            try
-            {
-                chunk = _port.ReadExisting();
-            }
-            catch (InvalidOperationException)
-            {
-                return;
-            }
-
-            if (chunk.Length > 0)
-            {
-                discarded += chunk.Length;
-                lastData = sw.Elapsed;
-                progress?.Report(new ReadProgress(
-                    "Abbruch, das Gerät sendet den Rest noch zu Ende",
-                    discarded, null, sw.Elapsed, null));
-            }
-            else if (sw.Elapsed - lastData >= QuietPeriod)
-            {
-                return;
-            }
-
-            await Task.Delay(PollIntervalMs).ConfigureAwait(false);
-        }
-    }
-
-    private static ReadProgress BuildProgress(string phase, long received, long? total, TimeSpan elapsed)
-    {
-        TimeSpan? remaining = null;
-        if (total is > 0 && received > 0 && elapsed > TimeSpan.Zero)
-        {
-            double rate = received / elapsed.TotalSeconds;
-            if (rate > 0)
-            {
-                double left = Math.Max(0, total.Value - received) / rate;
-                remaining = TimeSpan.FromSeconds(left);
-            }
-        }
-
-        return new ReadProgress(phase, received, total, elapsed, remaining);
-    }
-
-    /// <summary>
-    /// Schaetzt die Gesamtmenge aus den ersten beiden Zeilen. Nur fuer die Anzeige - das Ende der
-    /// Uebertragung wird daraus ausdruecklich nicht abgeleitet.
-    /// </summary>
-    private static long? TryEstimateTotal(StringBuilder buffer, out bool headerSeen)
-    {
-        headerSeen = false;
-        string s = buffer.ToString();
-
-        int first = s.IndexOf("\r\n", StringComparison.Ordinal);
-        if (first < 0)
-        {
-            return null;
-        }
-
-        int second = s.IndexOf("\r\n", first + 2, StringComparison.Ordinal);
-        if (second < 0)
-        {
-            return null;
-        }
-
-        headerSeen = true;
-
-        if (!TryParseAddress(s[..first], out int start) ||
-            !TryParseAddress(s[(first + 2)..second], out int end))
-        {
-            return null;
-        }
-
-        long blocks = start <= end ? end - start + 1L : end + 1L;
-        return (blocks * 128L * 2L) + second + 2L;
-    }
-
-    private static bool TryParseAddress(string line, out int address)
-    {
-        address = 0;
-        string t = line.Trim();
-        if (t.Length >= 5 && char.IsLetter(t[0]))
-        {
-            t = t[1..];
-        }
-
-        return t.Length >= 4 &&
-               int.TryParse(t.AsSpan(0, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out address);
+        return await _transfer.ReadAsync(command, progress, cancellationToken).ConfigureAwait(false);
     }
 
     public void Dispose()

@@ -156,3 +156,17 @@ dotnet run --project tests/DataViewer.PortableChecks
 # Optional unter Linux/macOS: echte serielle Schnittstelle über ein Pseudoterminal simulieren
 python tools/check-usb-emulator.py
 ```
+
+### Zuständigkeiten im Code
+
+- Der gemeinsame Kern kennt keine Fenster: `SerialLoggerTransport` spricht mit dem
+  Anschluss, `LoggerConnection` koordiniert Gerätebefehle, `LoggerTransfer` verwaltet
+  einen laufenden Empfang und dessen Abbruch, und `ReadoutEnvelope` trennt Gerätekopf
+  und Adressen vom Messdatenstrom. Die Messdaten dekodiert anschließend `PayloadDecoder`.
+- `UsbRecordingReader` archiviert eine vollständige Antwort, bevor sie ausgewertet
+  wird. Tests können dieselbe Gerätesitzung mit einem Ersatz für den physischen
+  Anschluss durchlaufen. Das ist noch keine Bluetooth-Implementierung.
+- Das portable Fenster verbindet die Komponenten: `UsbReadPanel` für Gerätebedienung,
+  `ViewerFiles` für Dialoge und Datei-I/O und `RecordingPlot` für Kurven.
+  In der bestehenden WPF-App sind Dateidialoge und Datei-I/O in `WpfRecordingFiles`
+  getrennt vom ViewModel. Die WPF-Live-Ansicht und ihre Steuerung bleiben vorerst bestehen.

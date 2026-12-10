@@ -12,7 +12,7 @@ using var cancellation = new CancellationTokenSource();
 var draining = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 var allowDrainToFinish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 int drains = 0;
-Task<int> transfer = LoggerConnection.ReceiveWithDrainAsync(
+Task<int> transfer = LoggerTransfer.ReceiveWithDrainAsync(
     async () =>
     {
         await Task.Delay(Timeout.InfiniteTimeSpan, cancellation.Token);
@@ -33,16 +33,31 @@ allowDrainToFinish.SetResult();
 await ExpectCancellation(transfer);
 Check(drains == 1, "The remaining data must be drained once.");
 
-int value = await LoggerConnection.ReceiveWithDrainAsync(
+int value = await LoggerTransfer.ReceiveWithDrainAsync(
     () => Task.FromResult(42), () => { drains++; return Task.CompletedTask; }, CancellationToken.None);
 Check(value == 42 && drains == 1, "A successful read must not drain.");
 
-await ExpectCancellation(LoggerConnection.ReceiveWithDrainAsync(
+await ExpectCancellation(LoggerTransfer.ReceiveWithDrainAsync(
     () => Task.FromCanceled<int>(cancellation.Token), () => throw new IOException("USB disconnected"),
     cancellation.Token));
 
 string fixture = Path.Combine("tests", "DataViewer.Core.Tests", "Data", "readout_sn349_G.txt");
 string deviceReply = await File.ReadAllTextAsync(fixture);
+// The full protocol session can now run independently of USB or System.IO.Ports.
+string framed = string.Join("\r\n", deviceReply.Replace("\r\n", "\n").Split('\n'));
+var transport = new LoggerReplayTransport(framed);
+using (var simulated = new LoggerConnection(transport))
+{
+    ReadoutResult received = await simulated.ReadMemoryAsync("G");
+    Check(transport.Commands.SequenceEqual(new[] { "*", "G" }), "Expected a handshake before readout.");
+    Check(received.RawResponse == framed, "The session must preserve the full serial response.");
+    Check(received.StartAddress == 0 && received.EndAddress == 0x019C, "Address envelope was not parsed.");
+    Check(received.DeviceInfo?.SerialNumber == 349, "Device metadata was not parsed.");
+    Check(Siemert.DataViewer.Core.Protocol.PayloadDecoder.Decode(received.Payload).Recordings.Count == 3,
+        "Framing must preserve the recorded payload.");
+}
+Check(!transport.IsOpen, "Disposing a session must close the transport.");
+
 string archiveDirectory = Directory.CreateTempSubdirectory("dv-usb-check").FullName;
 try
 {
@@ -65,7 +80,7 @@ finally
     Directory.Delete(archiveDirectory, recursive: true);
 }
 
-Console.WriteLine("USB cancellation and archive checks passed.");
+Console.WriteLine("Device session, framing, cancellation and archive checks passed.");
 
 static void Check(bool condition, string message)
 {
@@ -84,5 +99,40 @@ static async Task ExpectCancellation(Task task)
     }
     catch (OperationCanceledException)
     {
+    }
+}
+
+
+sealed class LoggerReplayTransport(string readout) : ILoggerTransport
+{
+    private readonly Queue<string> _incoming = new();
+    public string Name => "replay";
+    public bool IsOpen { get; private set; }
+    public List<string> Commands { get; } = new();
+    public event Action<string>? ErrorReceived;
+    public void Open() => IsOpen = true;
+    public void Close() => IsOpen = false;
+    public void DiscardBuffers() => _incoming.Clear();
+    public string ReadExisting() => _incoming.TryDequeue(out string? chunk) ? chunk : string.Empty;
+    public void Dispose() => Close();
+
+    public void Write(string command)
+    {
+        Commands.Add(command);
+        if (command == "*")
+        {
+            _incoming.Enqueue("?");
+        }
+        else if (command == "G")
+        {
+            foreach (string chunk in readout.Chunk(193).Select(chars => new string(chars)))
+            {
+                _incoming.Enqueue(chunk);
+            }
+        }
+        else
+        {
+            ErrorReceived?.Invoke("unexpected command");
+        }
     }
 }
