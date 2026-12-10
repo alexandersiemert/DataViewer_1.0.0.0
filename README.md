@@ -106,3 +106,38 @@ Das Programm arbeitet vollständig örtlich und übermittelt keine Daten.
 
 ScottPlot 5 und ScottPlot.WPF (MIT), .NET 10 (MIT). Vollständige Lizenztexte in
 `Dokumentation/Fremdkomponenten_Lizenztexte.txt`.
+
+## Experiment: plattformübergreifende Auswertung
+
+Die Avalonia-Testoberfläche und die Kommandozeile verwenden denselben .NET-10-Kern
+wie die Windows-Oberfläche. Die bestehende WPF-App und der Installer bleiben
+Windows-spezifisch. Die Testoberfläche öffnet .lgd- und .sdvlog-Dateien, bietet
+Aufnahmeauswahl, Kurvenansicht (Druck, Höhe, Temperatur, Beschleunigung) und CSV-Export.
+
+```sh
+dotnet run --project src/DataViewer.Desktop
+```
+
+Die Testoberfläche ist noch kein vollständiger WPF-Ersatz: Unter anderem fehlen
+die Live-Anzeige und die Bedienung einer USB-Verbindung aus dem Fenster.
+
+```sh
+dotnet run --project src/DataViewer.Cli -- inspect aufnahme.lgd
+dotnet run --project src/DataViewer.Cli -- inspect aufnahme.sdvlog
+dotnet run --project src/DataViewer.Cli -- export aufnahme.lgd 1 auswertung.csv
+dotnet run --project src/DataViewer.Cli -- ports
+dotnet run --project src/DataViewer.Cli -- read /dev/cu.SLAB_USBtoUART ausgelesen.lgd
+```
+
+Der letzte Befehl ist für einen tatsächlich angeschlossenen und bewusst ausgewählten Logger.
+Den genauen Namen liefert `ports`; unter Windows ist er z. B. `COM5`. Der Befehl
+`ports` öffnet keine Schnittstellen. CSV und Rohdaten werden nicht über eine
+vorhandene Zieldatei geschrieben. Die WMI-Geräteerkennung bleibt auf Windows beschränkt;
+auf macOS und Linux wird der Port manuell ausgewählt. USB an echter Hardware und
+die native Oberfläche sind auf den Zielplattformen zu verifizieren.
+
+Datei-Auswertung ohne Logger testen (Python 3 und .NET 10):
+```sh
+dotnet build src/DataViewer.Cli
+python tools/check-portable-cli.py
+```

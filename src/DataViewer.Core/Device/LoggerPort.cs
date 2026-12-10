@@ -32,7 +32,6 @@ public sealed record SerialPortCandidate(string PortName, string Description, st
 /// Deshalb werden Anschluesse zuerst ueber ihre USB-Kennung gefiltert und nur passende
 /// tatsaechlich angesprochen. Alle uebrigen werden nur auf ausdruecklichen Wunsch geprueft.
 /// </remarks>
-[SupportedOSPlatform("windows")]
 public static class LoggerPortScanner
 {
     /// <summary>USB-Kennungen der im Logger verbauten Schnittstellenwandler.</summary>
@@ -55,6 +54,20 @@ public static class LoggerPortScanner
             byName[p] = new SerialPortCandidate(p, string.Empty, null);
         }
 
+        if (OperatingSystem.IsWindows())
+        {
+            AddWindowsPortMetadata(byName);
+        }
+
+        return byName.Values
+            .OrderByDescending(c => c.IsLikelyLogger)
+            .ThenBy(c => c.PortName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void AddWindowsPortMetadata(Dictionary<string, SerialPortCandidate> byName)
+    {
         try
         {
             using var searcher = new ManagementObjectSearcher(
@@ -85,10 +98,6 @@ public static class LoggerPortScanner
             // Ohne WMI bleibt die einfache Liste - dann wird eben ohne Beschreibung gearbeitet.
         }
 
-        return byName.Values
-            .OrderByDescending(c => c.IsLikelyLogger)
-            .ThenBy(c => c.PortName, StringComparer.OrdinalIgnoreCase)
-            .ToList();
     }
 
     /// <summary>

@@ -581,7 +581,29 @@ public sealed class MainViewModel : ObservableObject
 
             ReadoutResult result = await connection.ReadMemoryAsync(command, progress, _readCts.Token);
 
+            if (!readAll && string.IsNullOrWhiteSpace(result.Payload))
+            {
+                ShowNoNewRecordings();
+                return;
+            }
+
+            // Erst die empfangenen Bytes sichern, dann auswerten. Auch fehlerhafte Auslesungen
+            // bleiben damit nachvollziehbar.
+            string? archived = ArchiveRaw(result, result.DeviceInfo ?? SelectedDevice.Info);
+            if (archived is null)
+            {
+                Notify(NoticeLevel.Warning, "Die empfangenen Rohdaten konnten nicht gesichert werden.");
+            }
+
             DecodeResult decoded = PayloadDecoder.Decode(result.Payload);
+            if (decoded.HasErrors && decoded.Recordings.Count == 0 && decoded.Events.Count == 0)
+            {
+                StatusText = "Rohdaten konnten nicht ausgewertet werden";
+                Notify(NoticeLevel.Error, string.Join(Environment.NewLine,
+                    decoded.Messages.Where(m => m.Severity == DecodeSeverity.Error).Select(m => m.Text)) +
+                    (archived is not null ? $" Rohdaten gesichert unter {archived}." : string.Empty));
+                return;
+            }
 
             // "Neue" liefert alles seit dem letzten Auslesen. Wurde seither nichts
             // aufgezeichnet, kommt nichts - das ist eine gueltige Auskunft und kein
@@ -589,17 +611,9 @@ public sealed class MainViewModel : ObservableObject
             // durch eine leere ersetzt zu werden.
             if (!readAll && decoded.Recordings.Count == 0)
             {
-                StatusText = "Keine neuen Aufnahmen";
-                Notify(NoticeLevel.Info,
-                    "Der Logger hat seit dem letzten Auslesen nichts aufgezeichnet. " +
-                    "Die angezeigte Auswertung bleibt unverändert. Mit „Alles“ lässt sich der " +
-                    "gesamte Speicher erneut holen.");
+                ShowNoNewRecordings();
                 return;
             }
-
-            // Die Rohdaten werden sofort gesichert - vor jeder Auswertung. Damit ist ein
-            // Auslesevorgang nie wieder wegen eines Auswertungsfehlers verloren.
-            string? archived = ArchiveRaw(result, SelectedDevice.Info);
 
             LoadData(decoded, result.DeviceInfo ?? SelectedDevice.Info, null);
 
@@ -850,12 +864,21 @@ public sealed class MainViewModel : ObservableObject
         StatusText = "Abbruch wird ausgeführt …";
     }
 
+    private void ShowNoNewRecordings()
+    {
+        StatusText = "Keine neuen Aufnahmen";
+        Notify(NoticeLevel.Info,
+            "Der Logger hat seit dem letzten Auslesen nichts aufgezeichnet. " +
+            "Die angezeigte Auswertung bleibt unverändert. Mit „Alles“ lässt sich der " +
+            "gesamte Speicher erneut holen.");
+    }
+
     private static string? ArchiveRaw(ReadoutResult result, DeviceInfo? device)
     {
         try
         {
             Directory.CreateDirectory(AppInfo.RawArchiveDirectory);
-            string name = $"{device?.SerialNumber.ToString() ?? "unbekannt"}_{DateTime.Now:yyyyMMdd_HHmmss}.lgd";
+            string name = $"{device?.SerialNumber.ToString() ?? "unbekannt"}_{DateTime.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.lgd";
             string path = Path.Combine(AppInfo.RawArchiveDirectory, name);
             File.WriteAllText(path, result.RawResponse);
             return path;
@@ -920,11 +943,20 @@ public sealed class MainViewModel : ObservableObject
 
         try
         {
-            string content = File.ReadAllText(dlg.FileName);
-            DecodeResult decoded = PayloadDecoder.Decode(content);
-            LoadData(decoded, null, null);
+            RecordingInput source = RecordingInput.DecodeRaw(File.ReadAllText(dlg.FileName));
+            if (!source.HasContent)
+            {
+                string detail = string.Join(Environment.NewLine, source.Data.Messages.Select(m => m.Text));
+                Notify(NoticeLevel.Error, string.IsNullOrWhiteSpace(detail)
+                    ? "Die Datei enthält keine auswertbaren Aufnahmen oder Ereignisse."
+                    : detail);
+                return;
+            }
+
+            LoadData(source.Data, source.Device, dlg.FileName);
             StatusText = Path.GetFileName(dlg.FileName);
-            Notify(NoticeLevel.Success, $"{decoded.Recordings.Count} Aufnahme(n) aus Rohdaten eingelesen.");
+            Notify(source.Data.HasErrors || source.Data.HasWarnings ? NoticeLevel.Warning : NoticeLevel.Success,
+                $"{source.Data.Recordings.Count} Aufnahme(n) und {source.Data.Events.Count} Ereignis(se) geladen.");
         }
         catch (Exception ex)
         {
