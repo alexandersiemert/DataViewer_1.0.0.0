@@ -118,8 +118,15 @@ Aufnahmeauswahl, Kurvenansicht (Druck, Höhe, Temperatur, Beschleunigung) und CS
 dotnet run --project src/DataViewer.Desktop
 ```
 
-Die Testoberfläche ist noch kein vollständiger WPF-Ersatz: Unter anderem fehlen
-die Live-Anzeige und die Bedienung einer USB-Verbindung aus dem Fenster.
+Zum USB-Auslesen: **USB-Anschlüsse suchen**, den Anschluss des Loggers bewusst
+wählen und **Logger auslesen**. Die Suche listet Anschlüsse, ohne Protokollbefehle
+zu senden. Vollständige Antworten werden zuerst unter dem lokalen Anwendungsdatenordner
+`SIEMERT/DataViewer/Rohdaten` gesichert und danach ausgewertet. Fehler oder ein Abbruch
+lassen die bisherige Ansicht stehen. Bei einem Abbruch kann der Logger noch kurz
+weitersenden; die Bedienung wartet auf das Ende des Restempfangs.
+
+Die Testoberfläche ist noch kein vollständiger WPF-Ersatz; unter anderem fehlt
+die Live-Anzeige.
 
 ```sh
 dotnet run --project src/DataViewer.Cli -- inspect aufnahme.lgd
@@ -140,4 +147,12 @@ Datei-Auswertung ohne Logger testen (Python 3 und .NET 10):
 ```sh
 dotnet build src/DataViewer.Cli
 python tools/check-portable-cli.py
+```
+
+
+USB-Fehlerpfade und Archivierung ohne Hardware prüfen:
+```sh
+dotnet run --project tests/DataViewer.PortableChecks
+# Optional unter Linux/macOS: echte serielle Schnittstelle über ein Pseudoterminal simulieren
+python tools/check-usb-emulator.py
 ```

@@ -20,5 +20,6 @@
   <ItemGroup>
     <!-- Damit sich die Gewichte der Polynomregression einzeln pruefen lassen. -->
     <InternalsVisibleTo Include="DataViewer.Core.Tests" />
+    <InternalsVisibleTo Include="DataViewer.PortableChecks" />
   </ItemGroup>
 </Project>

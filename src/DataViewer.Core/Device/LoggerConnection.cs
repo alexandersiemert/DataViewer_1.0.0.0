@@ -564,13 +564,47 @@ public sealed class LoggerConnection : IDisposable
         IProgress<ReadProgress>? progress,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         _port.DiscardInBuffer();
         _port.DiscardOutBuffer();
 
+        cancellationToken.ThrowIfCancellationRequested();
+        _port.Write(command);
+
+        return await ReceiveWithDrainAsync(
+            () => ReceivePayloadAsync(progress, cancellationToken),
+            () => DrainAsync(progress), cancellationToken).ConfigureAwait(false);
+    }
+
+    // Der Logger sendet nach einem Abbruch weiter. Sowohl die Prüfung in der Schleife als auch
+    // ein Abbruch des Wartens zwischen zwei Leseversuchen müssen denselben Aufräumpfad nehmen.
+    internal static async Task<T> ReceiveWithDrainAsync<T>(
+        Func<Task<T>> receive, Func<Task> drain, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await receive().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                await drain().ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException)
+            {
+                // Ein inzwischen entfernter Anschluss kann nicht mehr geleert werden.
+            }
+
+            throw;
+        }
+    }
+
+    private async Task<string> ReceivePayloadAsync(
+        IProgress<ReadProgress>? progress, CancellationToken cancellationToken)
+    {
         var buffer = new StringBuilder(1 << 16);
         var sw = Stopwatch.StartNew();
-
-        _port.Write(command);
 
         TimeSpan lastData = sw.Elapsed;
         long? estimatedTotal = null;
@@ -579,14 +613,7 @@ public sealed class LoggerConnection : IDisposable
 
         while (true)
         {
-            if (cancellationToken.IsCancellationRequested)
-            {
-                // Das Gerät kennt keinen Abbruchbefehl und sendet weiter, bis es fertig ist.
-                // Wir lesen den Rest deshalb weg und verwerfen ihn. Täten wir das nicht, würde der
-                // nächste Befehl in den Restdaten untergehen und das Gerät schiene defekt.
-                await DrainAsync(progress).ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-            }
+            cancellationToken.ThrowIfCancellationRequested();
 
             string chunk;
             try

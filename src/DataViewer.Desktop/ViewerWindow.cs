@@ -17,9 +17,10 @@ internal sealed class ViewerWindow : Window
     private readonly ComboBox _channel = new() { ItemsSource = new[] { "Druck", "Höhe", "Temperatur", "Beschleunigung" }, SelectedIndex = 0 };
     private readonly TextBlock _status = new()
     {
-        Text = "Eine .lgd- oder .sdvlog-Datei öffnen.",
+        Text = "Eine Datei öffnen oder USB-Anschlüsse suchen.",
         TextWrapping = Avalonia.Media.TextWrapping.Wrap
     };
+    private readonly UsbReadPanel _usb = new();
     private readonly AvaPlot _plot = new();
     private RecordingInput? _input;
     private bool _busy;
@@ -33,13 +34,27 @@ internal sealed class ViewerWindow : Window
         MinHeight = 420;
 
         var bar = new WrapPanel { Children = { _open, _recordings, _channel, _export } };
-        var grid = new Grid { Margin = new Thickness(12), RowDefinitions = new RowDefinitions("Auto,*,Auto") };
-        Grid.SetRow(_plot, 1);
-        Grid.SetRow(_status, 2);
+        var grid = new Grid { Margin = new Thickness(12), RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto") };
+        Grid.SetRow(_usb, 1);
+        Grid.SetRow(_plot, 2);
+        Grid.SetRow(_status, 3);
         grid.Children.Add(bar);
+        grid.Children.Add(_usb);
         grid.Children.Add(_plot);
         grid.Children.Add(_status);
         Content = grid;
+
+        _usb.StatusChanged += message => _status.Text = message;
+        _usb.BusyChanged += SetBusy;
+        _usb.ReadCompleted += readout => ApplyInput(readout.Input, "Logger", readout.ArchivePath);
+        Closing += (_, args) =>
+        {
+            if (_busy)
+            {
+                args.Cancel = true;
+                _usb.Cancel();
+            }
+        };
 
         _open.Click += async (_, _) => await LoadAsync();
         _export.Click += async (_, _) => await ExportAsync();
@@ -56,6 +71,7 @@ internal sealed class ViewerWindow : Window
     {
         _busy = value;
         _open.IsEnabled = !value;
+        _usb.SetBlocked(value);
         _export.IsEnabled = !value && Selected is not null;
     }
 
@@ -84,26 +100,7 @@ internal sealed class ViewerWindow : Window
                 ?? throw new IOException("Bitte zuerst eine lokale Kopie der Datei speichern.");
             _status.Text = "Lade " + Path.GetFileName(path) + " …";
             RecordingInput loaded = await Task.Run(() => RecordingInput.OpenAsync(path));
-            string[] diagnostics = loaded.Data.Messages
-                .Where(m => m.Severity != DecodeSeverity.Info).Select(m => m.Text).ToArray();
-
-            if (!loaded.HasContent)
-            {
-                _status.Text = "Keine auswertbaren Daten. Die bisherige Ansicht bleibt erhalten. " +
-                    string.Join(" ", diagnostics);
-                return;
-            }
-
-            _input = loaded;
-            _recordings.ItemsSource = loaded.Data.Recordings
-                .Select((r, i) => $"{i + 1}. {r.DisplayName} ({r.Samples.Count} Messpunkte)").ToArray();
-            _recordings.SelectedIndex = loaded.Data.Recordings.Count == 0 ? -1 : 0;
-            Render();
-
-            _status.Text = $"{Path.GetFileName(path)}: {loaded.Data.Recordings.Count} Aufnahme(n), " +
-                $"{loaded.Data.Events.Count} Ereignis(se)." +
-                (loaded.IntegrityWarning is null ? "" : " " + loaded.IntegrityWarning) +
-                (diagnostics.Length == 0 ? "" : " " + string.Join(" ", diagnostics));
+            ApplyInput(loaded, Path.GetFileName(path));
         }
         catch (Exception ex)
         {
@@ -113,6 +110,31 @@ internal sealed class ViewerWindow : Window
         {
             SetBusy(false);
         }
+    }
+
+    private void ApplyInput(RecordingInput loaded, string label, string? archivePath = null)
+    {
+        string[] diagnostics = loaded.Data.Messages
+            .Where(m => m.Severity != DecodeSeverity.Info).Select(m => m.Text).ToArray();
+
+        string saved = archivePath is null ? "" : " Rohdaten: " + archivePath;
+        if (!loaded.HasContent)
+        {
+            _status.Text = "Keine auswertbaren Daten. Die bisherige Ansicht bleibt erhalten. " +
+                string.Join(" ", diagnostics) + saved;
+            return;
+        }
+
+        _input = loaded;
+        _recordings.ItemsSource = loaded.Data.Recordings
+            .Select((r, i) => $"{i + 1}. {r.DisplayName} ({r.Samples.Count} Messpunkte)").ToArray();
+        _recordings.SelectedIndex = loaded.Data.Recordings.Count == 0 ? -1 : 0;
+        Render();
+
+        _status.Text = $"{label}: {loaded.Data.Recordings.Count} Aufnahme(n), " +
+            $"{loaded.Data.Events.Count} Ereignis(se)." +
+            (loaded.IntegrityWarning is null ? "" : " " + loaded.IntegrityWarning) +
+            (diagnostics.Length == 0 ? "" : " " + string.Join(" ", diagnostics)) + saved;
     }
 
     private void Render()
