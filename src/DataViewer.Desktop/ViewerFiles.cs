@@ -8,11 +8,12 @@ namespace Siemert.DataViewer.Desktop;
 /// <summary>Native file pickers and file I/O for the portable viewer.</summary>
 internal static class ViewerFiles
 {
-    public static async Task<(RecordingInput Input, string Label)?> OpenAsync(IStorageProvider provider)
+    public static async Task<RecordingBatch?> OpenAsync(IStorageProvider provider)
     {
         IReadOnlyList<IStorageFile> files = await provider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "Aufzeichnung öffnen",
+            Title = "Aufzeichnungen öffnen",
+            AllowMultiple = true,
             FileTypeFilter = [new FilePickerFileType("Loggerdateien") { Patterns = ["*.lgd", "*.txt", "*.sdvlog"] }]
         });
         if (files.Count == 0)
@@ -20,10 +21,8 @@ internal static class ViewerFiles
             return null;
         }
 
-        string path = files[0].TryGetLocalPath()
-            ?? throw new IOException("Bitte zuerst eine lokale Kopie der Datei speichern.");
-        RecordingInput input = await Task.Run(() => RecordingInput.OpenAsync(path));
-        return (input, Path.GetFileName(path));
+        RecordingFile[] selected = files.Select(file => new RecordingFile(file.Name, file.TryGetLocalPath())).ToArray();
+        return await Task.Run(() => RecordingBatch.OpenAsync(selected));
     }
 
     public static async Task<string?> ExportAsync(IStorageProvider provider, RecordingInput source,

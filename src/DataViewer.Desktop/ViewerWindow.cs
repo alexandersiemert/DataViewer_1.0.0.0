@@ -8,18 +8,24 @@ namespace Siemert.DataViewer.Desktop;
 
 internal sealed class ViewerWindow : Window
 {
-    private readonly Button _open = new() { Content = "Datei öffnen" };
+    private readonly Button _open = new() { Content = "Dateien öffnen" };
     private readonly Button _export = new() { Content = "CSV exportieren", IsEnabled = false };
+    private readonly ComboBox _sources = new() { MinWidth = 210, MaxWidth = 330, PlaceholderText = "Datei auswählen" };
+    private readonly TextBlock _importSummary = new() { TextWrapping = Avalonia.Media.TextWrapping.Wrap };
     private readonly ComboBox _recordings = new() { MinWidth = 240 };
     private readonly ComboBox _channel = new() { ItemsSource = new[] { "Druck", "Höhe", "Temperatur", "Beschleunigung" }, SelectedIndex = 0 };
     private readonly TextBlock _status = new()
     {
-        Text = "Eine Datei öffnen oder USB-Anschlüsse suchen.",
+        Text = "Dateien öffnen oder USB-Anschlüsse suchen.",
         TextWrapping = Avalonia.Media.TextWrapping.Wrap
     };
     private readonly UsbReadPanel _usb = new();
     private readonly RecordingPlot _plot = new();
-    private RecordingInput? _input;
+    private readonly List<ViewerSource> _loadedSources = new();
+    private readonly System.Collections.ObjectModel.ObservableCollection<string> _sourceLabels = new();
+    private ViewerSource? ActiveSource => _sources.SelectedIndex >= 0 &&
+        _sources.SelectedIndex < _loadedSources.Count ? _loadedSources[_sources.SelectedIndex] : null;
+    private RecordingInput? Input => ActiveSource?.Input;
     private bool _busy;
 
     public ViewerWindow()
@@ -30,20 +36,22 @@ internal sealed class ViewerWindow : Window
         MinWidth = 640;
         MinHeight = 420;
 
-        var bar = new WrapPanel { Children = { _open, _recordings, _channel, _export } };
+        _sources.ItemsSource = _sourceLabels;
+        var bar = new WrapPanel { Children = { _open, _sources, _recordings, _channel, _export } };
         var grid = new Grid { Margin = new Thickness(12), RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto") };
         Grid.SetRow(_usb, 1);
         Grid.SetRow(_plot, 2);
-        Grid.SetRow(_status, 3);
+        var footer = new StackPanel { Children = { _importSummary, _status } };
+        Grid.SetRow(footer, 3);
         grid.Children.Add(bar);
         grid.Children.Add(_usb);
         grid.Children.Add(_plot);
-        grid.Children.Add(_status);
+        grid.Children.Add(footer);
         Content = grid;
 
         _usb.StatusChanged += message => _status.Text = message;
         _usb.BusyChanged += SetBusy;
-        _usb.ReadCompleted += readout => ApplyInput(readout.Input, "Logger", readout.ArchivePath);
+        _usb.ReadCompleted += readout => AddUsbSource(readout.Input, readout.ArchivePath);
         Closing += (_, args) =>
         {
             if (_busy)
@@ -55,11 +63,12 @@ internal sealed class ViewerWindow : Window
 
         _open.Click += async (_, _) => await LoadAsync();
         _export.Click += async (_, _) => await ExportAsync();
+        _sources.SelectionChanged += (_, _) => SelectSource();
         _recordings.SelectionChanged += (_, _) => Render();
         _channel.SelectionChanged += (_, _) => Render();
     }
 
-    private Recording? Selected => _input is { } source &&
+    private Recording? Selected => Input is { } source &&
         _recordings.SelectedIndex >= 0 && _recordings.SelectedIndex < source.Data.Recordings.Count
         ? source.Data.Recordings[_recordings.SelectedIndex]
         : null;
@@ -82,10 +91,12 @@ internal sealed class ViewerWindow : Window
         SetBusy(true);
         try
         {
-            if (await ViewerFiles.OpenAsync(StorageProvider) is { } opened)
+            if (await ViewerFiles.OpenAsync(StorageProvider) is not { } batch)
             {
-                ApplyInput(opened.Input, opened.Label);
+                return;
             }
+
+            ApplyBatch(batch);
         }
         catch (Exception ex)
         {
@@ -97,40 +108,81 @@ internal sealed class ViewerWindow : Window
         }
     }
 
-    private void ApplyInput(RecordingInput loaded, string label, string? archivePath = null)
+    private void ApplyBatch(RecordingBatch batch)
     {
-        string[] diagnostics = loaded.Data.Messages
-            .Where(m => m.Severity != DecodeSeverity.Info).Select(m => m.Text).ToArray();
-
-        string saved = archivePath is null ? "" : " Rohdaten: " + archivePath;
-        if (!loaded.HasContent)
+        int firstNew = _loadedSources.Count;
+        foreach (OpenedRecording file in batch.Opened)
         {
-            _status.Text = "Keine auswertbaren Daten. Die bisherige Ansicht bleibt erhalten. " +
-                string.Join(" ", diagnostics) + saved;
+            AppendSource(new(file.Input, file.Path, IsUsb: false));
+        }
+
+        if (batch.Opened.Count > 0)
+        {
+            _sources.SelectedIndex = firstNew;
+        }
+
+        _importSummary.Text = batch.Failures.Count == 0 ? "" :
+            $"{batch.Opened.Count} geöffnet, {batch.Failures.Count} nicht geöffnet: " +
+            string.Join(" | ", batch.Failures.Take(3).Select(f =>
+                $"{f.File.LocalPath ?? f.File.Name}: {f.Reason}")) +
+            (batch.Failures.Count > 3 ? $" (+{batch.Failures.Count - 3} weitere)" : "");
+    }
+
+    private void AddUsbSource(RecordingInput input, string archivePath)
+    {
+        if (!input.HasContent)
+        {
+            _status.Text = "Keine auswertbaren Loggerdaten. Die bisherige Ansicht bleibt erhalten. " +
+                Diagnostics(input) + " Rohdaten: " + archivePath;
             return;
         }
 
-        _input = loaded;
-        _recordings.ItemsSource = loaded.Data.Recordings
+        AppendSource(new(input, archivePath, IsUsb: true));
+        _sources.SelectedIndex = _loadedSources.Count - 1;
+    }
+
+    private void AppendSource(ViewerSource source)
+    {
+        _loadedSources.Add(source);
+        string name = System.IO.Path.GetFileName(source.Path);
+        _sourceLabels.Add($"{_loadedSources.Count}. {(source.IsUsb ? "USB: " : "")}{name}  ({System.IO.Path.GetDirectoryName(source.Path)})");
+    }
+
+    private void SelectSource()
+    {
+        if (ActiveSource is not { } source)
+        {
+            _recordings.ItemsSource = null;
+            Render();
+            return;
+        }
+
+        _recordings.ItemsSource = source.Input.Data.Recordings
             .Select((r, i) => $"{i + 1}. {r.DisplayName} ({r.Samples.Count} Messpunkte)").ToArray();
-        _recordings.SelectedIndex = loaded.Data.Recordings.Count == 0 ? -1 : 0;
+        _recordings.SelectedIndex = source.Input.Data.Recordings.Count == 0 ? -1 : 0;
         Render();
 
-        _status.Text = $"{label}: {loaded.Data.Recordings.Count} Aufnahme(n), " +
-            $"{loaded.Data.Events.Count} Ereignis(se)." +
-            (loaded.IntegrityWarning is null ? "" : " " + loaded.IntegrityWarning) +
-            (diagnostics.Length == 0 ? "" : " " + string.Join(" ", diagnostics)) + saved;
+        var data = source.Input.Data;
+        _status.Text = (source.IsUsb ? "USB-Rohdaten: " : "") + source.Path +
+            $": {data.Recordings.Count} Aufnahme(n), {data.Events.Count} Ereignis(se)." +
+            (source.Input.IntegrityWarning is null ? "" : " " + source.Input.IntegrityWarning) +
+            " " + Diagnostics(source.Input);
     }
+
+    private static string Diagnostics(RecordingInput input) => string.Join(" ", input.Data.Messages
+        .Where(m => m.Severity != DecodeSeverity.Info).Select(m => m.Text));
+
+    private sealed record ViewerSource(RecordingInput Input, string Path, bool IsUsb);
 
     private void Render()
     {
         _export.IsEnabled = !_busy && Selected is not null;
-        _plot.Show(_input, Selected, _channel.SelectedIndex);
+        _plot.Show(Input, Selected, _channel.SelectedIndex);
     }
 
     private async Task ExportAsync()
     {
-        if (_busy || _input is not { } source || Selected is not { } recording)
+        if (_busy || Input is not { } source || Selected is not { } recording)
         {
             return;
         }

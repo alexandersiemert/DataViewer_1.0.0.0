@@ -1,3 +1,5 @@
+using Siemert.DataViewer.Core.Io;
+using Siemert.DataViewer.Core.Units;
 using Siemert.DataViewer.Core.Device;
 
 if (args is [string port, string archive])
@@ -80,7 +82,39 @@ finally
     Directory.Delete(archiveDirectory, recursive: true);
 }
 
-Console.WriteLine("Device session, framing, cancellation and archive checks passed.");
+string importDirectory = Directory.CreateTempSubdirectory("dv-batch-check").FullName;
+try
+{
+    string first = Path.Combine(Directory.CreateDirectory(Path.Combine(importDirectory, "first")).FullName, "session.lgd");
+    string second = Path.Combine(Directory.CreateDirectory(Path.Combine(importDirectory, "second")).FullName, "session.lgd");
+    string bad = Path.Combine(importDirectory, "broken.lgd");
+    string brokenArchive = Path.Combine(importDirectory, "broken.sdvlog");
+    await File.WriteAllTextAsync(first, deviceReply);
+    File.Copy(Path.Combine(Path.GetDirectoryName(fixture)!, "readout_sn349_mit_rastersprung.txt"), second);
+    await File.WriteAllTextAsync(bad, "not a logger recording");
+    await File.WriteAllTextAsync(brokenArchive, "not a zip archive");
+
+    RecordingBatch batch = await RecordingBatch.OpenAsync([
+        new("session.lgd", first), new("broken.lgd", bad), new("broken.sdvlog", brokenArchive),
+        new("Unavailable.lgd", null), new("session.lgd", second)]);
+    Check(batch.Opened.Select(file => file.Path).SequenceEqual([first, second]),
+        "Keep both valid inputs, even with identical names and invalid files in between.");
+    Check(batch.Failures.Select(failure => failure.File.Name)
+        .SequenceEqual(["broken.lgd", "broken.sdvlog", "Unavailable.lgd"]), "Identify each rejected file.");
+    Check(batch.Opened[0].Input.Data.Recordings.Count == 3 &&
+        batch.Opened[1].Input.Data.Recordings.Count == 4, "Both files must keep their own decoded recordings.");
+    string Export(OpenedRecording file, int index) => CsvExporter.Build(file.Input.Data.Recordings[index],
+        file.Input.Device, file.Input.Reference, UnitSystem.Metric, CsvFlavor.International, "test");
+    Check(Export(batch.Opened[0], 0) != Export(batch.Opened[1], 3), "Exports must retain their own source data.");
+    RecordingBatch rejected = await RecordingBatch.OpenAsync([new("broken.lgd", bad)]);
+    Check(rejected.Opened.Count == 0 && rejected.Failures.Count == 1, "An entirely invalid batch must produce no sources.");
+}
+finally
+{
+    Directory.Delete(importDirectory, recursive: true);
+}
+
+Console.WriteLine("Device session, framing, cancellation, archive and multi-file import checks passed.");
 
 static void Check(bool condition, string message)
 {
