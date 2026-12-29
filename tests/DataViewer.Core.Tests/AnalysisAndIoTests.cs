@@ -411,13 +411,25 @@ public sealed class ReferenceZeroTests
         Assert.Equal(0.0, reference.ToAltitudeMeters(Atmosphere.StandardPressureHpa), 6);
     }
 
-    [Fact]
-    public void Der_Bezug_benennt_sich_selbst()
+    [Theory]
+    [InlineData("de-DE", "987,6")]
+    [InlineData("en-US", "987.6")]
+    public void Der_Bezug_benennt_sich_selbst(string cultureName, string expectedPressure)
     {
-        var reference = new AltitudeReference { Mode = AltitudeMode.StartZero, StartPressureHpa = 987.6 };
+        var previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture =
+                System.Globalization.CultureInfo.GetCultureInfo(cultureName);
+            var reference = new AltitudeReference { Mode = AltitudeMode.StartZero, StartPressureHpa = 987.6 };
 
-        Assert.Contains("987,6", reference.Describe(), StringComparison.Ordinal);
-        Assert.Contains("Beginn", reference.ShortLabel, StringComparison.Ordinal);
+            Assert.Contains(expectedPressure, reference.Describe(), StringComparison.Ordinal);
+            Assert.Contains("Beginn", reference.ShortLabel, StringComparison.Ordinal);
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = previousCulture;
+        }
     }
 }
 
