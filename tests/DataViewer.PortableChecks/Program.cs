@@ -114,7 +114,8 @@ finally
     Directory.Delete(importDirectory, recursive: true);
 }
 
-Console.WriteLine("Device session, framing, cancellation, archive and multi-file import checks passed.");
+OpeningChecks.Run();
+Console.WriteLine("Device session, framing, cancellation, archive, multi-file import and opening analysis checks passed.");
 
 static void Check(bool condition, string message)
 {

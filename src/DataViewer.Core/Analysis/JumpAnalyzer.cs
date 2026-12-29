@@ -22,7 +22,11 @@ public sealed class JumpMetrics
 
     public double? DeploymentAltitudeM { get; init; }
 
+    /// <summary>Geschätzter Beginn stabiler Schirmfahrt, nicht der Zeitpunkt der Betätigung des Auslösegriffs.</summary>
     public double? DeploymentTimeSeconds { get; init; }
+
+    /// <summary>Zeit des gemessenen Beschleunigungsmaximums im Öffnungsfenster; kein Nachweis einer Auslösung.</summary>
+    public double? OpeningPeakTimeSeconds { get; init; }
 
     public double? FreefallSeconds { get; init; }
 
@@ -84,7 +88,7 @@ public static class JumpAnalyzer
         ArgumentNullException.ThrowIfNull(reference);
 
         IReadOnlyList<Sample> s = recording.Samples;
-        if (s.Count < 8)
+        if (s.Count < DerivativeWindow || !double.IsFinite(recording.SampleIntervalSeconds) || recording.SampleIntervalSeconds <= 0)
         {
             return JumpMetrics.None;
         }
@@ -101,6 +105,11 @@ public static class JumpAnalyzer
         {
             altitude[i] = reference.ToAltitudeMeters(s[i].PressureHpa, s[i].TemperatureC);
             accMag[i] = s[i].AccMagnitude;
+            if (!double.IsFinite(altitude[i]) || !double.IsFinite(s[i].TimeSeconds) ||
+                (i > 0 && s[i].TimeSeconds <= s[i - 1].TimeSeconds))
+            {
+                return new JumpMetrics { Note = "Keine zuverlässige Sprunganalyse: ungültige Höhen- oder Zeitwerte." };
+            }
             if (accMag[i] > maxAcc)
             {
                 maxAcc = accMag[i];
@@ -169,12 +178,29 @@ public static class JumpAnalyzer
             exitIdx--;
         }
 
-        // Oeffnung: vorwaerts ab der groessten Sinkrate bis der Schirm traegt.
-        int deployIdx = fastestIdx;
-        while (deployIdx < vSpeed.Length - 1 &&
-               (double.IsNaN(vSpeed[deployIdx]) || vSpeed[deployIdx] < -CanopyRateMs))
+        // Eine kurze Unterschreitung der Schwelle oder das Ende der Datei ist kein
+        // Beleg für Schirmfahrt. Nur abgeschlossene Aufnahmen mit stabiler langsamer
+        // Sinkphase liefern eine Öffnungsschätzung.
+        int? transition = recording.IsComplete && !recording.IsLive
+            ? OpeningTransition.FindSustainedDescent(vSpeed, s, fastestIdx, CanopyRateMs, DerivativeWindow / 2)
+            : null;
+        if (transition is not int deployIdx)
         {
-            deployIdx++;
+            return new JumpMetrics
+            {
+                JumpDetected = true,
+                Note = "Schnelle Sinkphase erkannt; keine verlässliche Öffnungsschätzung (Aufnahme unvollständig oder keine bestätigte langsame Sinkphase).",
+                MaxAltitudeM = maxAlt,
+                MinAltitudeM = minAlt,
+                ExitAltitudeM = altitude[exitIdx],
+                ExitTimeSeconds = s[exitIdx].TimeSeconds,
+                MaxDescentRateMs = maxDescent,
+                MaxAccelerationG = maxAcc,
+                AnySaturated = anySat,
+                MinTemperatureC = minT,
+                MaxTemperatureC = maxT,
+                TotalSeconds = total
+            };
         }
 
         // Landung: letzter Punkt mit nennenswerter Bewegung.
@@ -195,16 +221,20 @@ public static class JumpAnalyzer
         }
 
         // Spitzenbeschleunigung im Oeffnungsfenster (+/- 3 s um den Oeffnungspunkt).
-        int win = (int)Math.Round(3.0 / dt);
-        int oLo = Math.Max(0, deployIdx - win);
-        int oHi = Math.Min(s.Count - 1, deployIdx + win);
-        double openG = 0;
+        double transitionTime = s[deployIdx].TimeSeconds;
+        int oLo = deployIdx;
+        while (oLo > 0 && transitionTime - s[oLo - 1].TimeSeconds <= 3.0) oLo--;
+        int oHi = deployIdx;
+        while (oHi < s.Count - 1 && s[oHi + 1].TimeSeconds - transitionTime <= 3.0) oHi++;
+        double? openG = null;
+        double? peakTime = null;
         bool openSat = false;
         for (int i = oLo; i <= oHi; i++)
         {
-            if (accMag[i] > openG)
+            if (double.IsFinite(accMag[i]) && (openG is null || accMag[i] > openG.Value))
             {
                 openG = accMag[i];
+                peakTime = s[i].TimeSeconds;
             }
 
             openSat |= s[i].AccSaturated;
@@ -213,13 +243,14 @@ public static class JumpAnalyzer
         return new JumpMetrics
         {
             JumpDetected = true,
-            Note = "Sprungprofil erkannt.",
+            Note = "Sprungprofil erkannt; Öffnungszeit ist eine nachträgliche Schätzung der Schirmfahrt, kein gemessener Auslösezeitpunkt.",
             MaxAltitudeM = maxAlt,
             MinAltitudeM = minAlt,
             ExitAltitudeM = altitude[exitIdx],
             ExitTimeSeconds = s[exitIdx].TimeSeconds,
             DeploymentAltitudeM = altitude[deployIdx],
             DeploymentTimeSeconds = s[deployIdx].TimeSeconds,
+            OpeningPeakTimeSeconds = peakTime,
             FreefallSeconds = freefall,
             CanopySeconds = canopy,
             MaxDescentRateMs = maxDescent,

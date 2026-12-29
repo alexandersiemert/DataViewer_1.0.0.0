@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Siemert.DataViewer.Core.Analysis;
 using Siemert.DataViewer.Core.Device;
 using Siemert.DataViewer.Core.Io;
 using Siemert.DataViewer.Core.Protocol;
@@ -30,13 +31,26 @@ try
             Report(source);
             var result = new
             {
-                recordings = source.Data.Recordings.Select((r, i) => new
+                recordings = source.Data.Recordings.Select((r, i) =>
                 {
-                    number = i + 1,
-                    samples = r.Samples.Count,
-                    intervalSeconds = r.SampleIntervalSeconds,
-                    complete = r.IsComplete,
-                    saturated = r.HasSaturatedSamples
+                    JumpMetrics? metrics = source.Data.HasErrors || source.IntegrityWarning is not null
+                        ? null : JumpAnalyzer.Analyze(r, source.Reference);
+                    return new
+                    {
+                        number = i + 1,
+                        samples = r.Samples.Count,
+                        intervalSeconds = r.SampleIntervalSeconds,
+                        complete = r.IsComplete,
+                        saturated = r.HasSaturatedSamples,
+                        jumpDetected = metrics?.JumpDetected,
+                        estimatedCanopyTransitionSeconds = metrics?.DeploymentTimeSeconds,
+                        estimatedCanopyAltitudeM = metrics?.DeploymentAltitudeM,
+                        altitudeReference = source.Reference.Describe(),
+                        openingWindowPeakSeconds = metrics?.OpeningPeakTimeSeconds,
+                        openingWindowPeakG = metrics?.MaxOpeningG,
+                        openingWindowSaturated = metrics?.OpeningGSaturated,
+                        analysisNote = metrics?.Note ?? "Keine Schätzung: Datenintegrität nicht bestätigt."
+                    };
                 }),
                 events = source.Data.Events.Count
             };

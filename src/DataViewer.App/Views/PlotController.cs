@@ -226,7 +226,7 @@ public sealed class PlotController(WpfPlot host)
         if (metrics.JumpDetected)
         {
             AddPhaseMarker(p, metrics.ExitTimeSeconds, "Absprung");
-            AddPhaseMarker(p, metrics.DeploymentTimeSeconds, "Öffnung");
+            AddPhaseMarker(p, metrics.DeploymentTimeSeconds, "Öffnung (geschätzt)");
         }
 
         AddSaturationMarkers(p, recording);

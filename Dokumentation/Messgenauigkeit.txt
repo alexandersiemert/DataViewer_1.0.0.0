@@ -234,16 +234,21 @@ Glättung wäre sie unbrauchbar: Bei 0,1 hPa Auflösung und 4 Hz erzeugt allein 
     gilt als Absprung.
 
   Öffnung
-    Vom selben Ausgangspunkt wird vorwärts gegangen, solange die Sinkrate über 11 m/s liegt.
-    Der erste Punkt darunter gilt als Öffnung.
+    Im Experimentierbranch wird ab der größten Sinkrate nach einer über mindestens
+    zwei Sekunden anhaltenden Sinkbewegung zwischen 0,5 und 11 m/s gesucht. Der Beginn
+    dieser Phase ist die geschätzte Schirmfahrt, nicht die Betätigung des Auslösegriffs.
+    Ohne eine solche Phase oder bei unvollständiger Aufnahme (bzw. Live-Aufnahme)
+    bleibt die Öffnungszeit leer. Die Schwellen sind heuristisch und noch nicht mit
+    unabhängig annotierten echten Sprüngen validiert.
 
   Schirmfahrt
     Von der Öffnung bis zur Landung. Als Landung gilt der letzte Messpunkt, an dem die
     Sinkrate dem Betrag nach mindestens 0,5 m/s beträgt.
 
   Öffnungsstoß
-    Größter Betrag der Beschleunigung in einem Fenster von plus/minus 3 Sekunden um den
-    erkannten Öffnungspunkt.
+    Größter gemessener Betrag der Beschleunigung in einem Fenster von plus/minus
+    3 Sekunden um die geschätzte Schirmfahrt. Der Zeitpunkt dieses gemessenen Maximums
+    wird separat angegeben; er ist kein Nachweis des Auslösezeitpunkts.
 
   Mittlere Freifallrate
     Höhendifferenz zwischen Absprung und Öffnung geteilt durch die Zeit dazwischen. Kein
@@ -263,9 +268,10 @@ WAS DIESE VERFAHREN NICHT LEISTEN
   sinkt, wird als noch nicht geöffnet geführt; ein ungewöhnlich langsamer Freifall, etwa mit
   starkem Tracking oder großer Fläche, kann eine zu frühe Öffnung ergeben.
 
-  Die Öffnung wird an der Sinkrate festgemacht, nicht an der Beschleunigung. Der Öffnungsstoß
-  wäre physikalisch das eindeutigere Merkmal. Er wird derzeit nur ausgewertet, nachdem der
-  Öffnungspunkt bereits über die Sinkrate bestimmt wurde.
+  Die Schirmfahrt wird an der Sinkrate festgemacht, nicht an der Beschleunigung. Das
+  Beschleunigungsmaximum wird zusätzlich und getrennt als Messpunkt im Suchfenster
+  angegeben. Weder der Zeitpunkt des Maximums noch der ermittelte Beginn der Schirmfahrt
+  ist ein gemessener Auslösevorgang. Bei 4 Hz bleibt die Dynamik der Öffnung unterabgetastet.
 
   Die Landung ist eine Schwelle, kein Ereignis. Läuft der Logger am Boden weiter und
   schwankt der Druck, kann die Landung zu spät erkannt werden und die Schirmfahrt zu lang

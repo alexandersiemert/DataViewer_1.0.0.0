@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Siemert.DataViewer.Core.Analysis;
 using Siemert.DataViewer.Core.Io;
 using Siemert.DataViewer.Core.Model;
 using Siemert.DataViewer.Core.Protocol;
@@ -9,8 +10,10 @@ namespace Siemert.DataViewer.Desktop;
 internal sealed class ViewerWindow : Window
 {
     private readonly Button _open = new() { Content = "Dateien öffnen" };
+    private readonly Button _gps = new() { Content = "GPS-Track / 3D" };
     private readonly Button _export = new() { Content = "CSV exportieren", IsEnabled = false };
     private readonly ComboBox _sources = new() { MinWidth = 210, MaxWidth = 330, PlaceholderText = "Datei auswählen" };
+    private readonly TextBlock _openingSummary = new() { TextWrapping = Avalonia.Media.TextWrapping.Wrap };
     private readonly TextBlock _importSummary = new() { TextWrapping = Avalonia.Media.TextWrapping.Wrap };
     private readonly ComboBox _recordings = new() { MinWidth = 240 };
     private readonly ComboBox _channel = new() { ItemsSource = new[] { "Druck", "Höhe", "Temperatur", "Beschleunigung" }, SelectedIndex = 0 };
@@ -37,11 +40,11 @@ internal sealed class ViewerWindow : Window
         MinHeight = 420;
 
         _sources.ItemsSource = _sourceLabels;
-        var bar = new WrapPanel { Children = { _open, _sources, _recordings, _channel, _export } };
+        var bar = new WrapPanel { Children = { _open, _sources, _recordings, _channel, _export, _gps } };
         var grid = new Grid { Margin = new Thickness(12), RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto") };
         Grid.SetRow(_usb, 1);
         Grid.SetRow(_plot, 2);
-        var footer = new StackPanel { Children = { _importSummary, _status } };
+        var footer = new StackPanel { Children = { _openingSummary, _importSummary, _status } };
         Grid.SetRow(footer, 3);
         grid.Children.Add(bar);
         grid.Children.Add(_usb);
@@ -62,6 +65,7 @@ internal sealed class ViewerWindow : Window
         };
 
         _open.Click += async (_, _) => await LoadAsync();
+        _gps.Click += (_, _) => new GpsTrackWindow().Show(this);
         _export.Click += async (_, _) => await ExportAsync();
         _sources.SelectionChanged += (_, _) => SelectSource();
         _recordings.SelectionChanged += (_, _) => Render();
@@ -177,7 +181,19 @@ internal sealed class ViewerWindow : Window
     private void Render()
     {
         _export.IsEnabled = !_busy && Selected is not null;
-        _plot.Show(Input, Selected, _channel.SelectedIndex);
+        RecordingInput? source = Input;
+        Recording? recording = Selected;
+        if (source is null || recording is null)
+        {
+            _openingSummary.Text = "";
+            _plot.Show(source, recording, _channel.SelectedIndex, null);
+            return;
+        }
+
+        JumpMetrics? metrics = source.Data.HasErrors || source.IntegrityWarning is not null
+            ? null : JumpAnalyzer.Analyze(recording, source.Reference);
+        _openingSummary.Text = OpeningSummary.Describe(metrics, source.Reference);
+        _plot.Show(source, recording, _channel.SelectedIndex, metrics?.DeploymentTimeSeconds, metrics?.OpeningPeakTimeSeconds);
     }
 
     private async Task ExportAsync()

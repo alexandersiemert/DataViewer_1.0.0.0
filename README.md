@@ -170,3 +170,40 @@ python tools/check-usb-emulator.py
   `ViewerFiles` für Dialoge und Datei-I/O und `RecordingPlot` für Kurven.
   In der bestehenden WPF-App sind Dateidialoge und Datei-I/O in `WpfRecordingFiles`
   getrennt vom ViewModel. Die WPF-Live-Ansicht und ihre Steuerung bleiben vorerst bestehen.
+
+### Nachträgliche Öffnungsanalyse (Experiment)
+
+Die portable Oberfläche markiert die geschätzte Schirmfahrt im Diagramm, die CLI
+gibt sie bei `inspect` ebenfalls aus. Die Schätzung stützt sich auf eine anhaltende
+langsame Sinkphase nach der schnellen Sinkbewegung; ein kurzes Unterschreiten der
+Schwelle oder das Ende der Datei allein genügt nicht. Bei einer fehlenden oder
+unvollständigen Aufnahme und bei erkannten Integritätsfehlern wird keine
+Öffnungszeit behauptet. Das gemessene Beschleunigungsmaximum im Zeitfenster wird
+getrennt angezeigt.
+
+Diese Daten belegen **nicht** das Betätigen des Auslösegriffs, das tatsächliche
+Auslösen eines Sicherungsgeräts oder den exakten Öffnungszeitpunkt. Die Schätzung
+ist mit echten, unabhängig annotierten Sprungaufzeichnungen noch zu validieren.
+Sie ist kein Hilfsmittel für Entscheidungen vor oder während eines Sprungs.
+
+### Automatisierte Builds
+
+Der Experimentierbranch wird bei Pushes auf Windows, macOS und Linux gebaut.
+Die Tests prüfen den gemeinsamen Kern, die CLI, Dateiimport und -export sowie
+GPS-Import und Sprungauswertung ohne echte Hardware. Auf Unix wird zusätzlich
+eine serielle Schnittstelle simuliert. Ein erfolgreicher Build ersetzt weder
+den nativen Oberflächentest noch einen Test mit einem echten Logger.
+
+### GPS-Spuren (Experiment)
+
+Über **GPS-Track / 3D** lassen sich externe GPX-1.0/1.1-Aufzeichnungen öffnen.
+Die lokale Draufsicht zeigt die Route, ein Koordinatengitter und einen Maßstab.
+Mit vorhandenen GPS-Höhen ist auch eine interaktive 3D-Ansicht (Drehung, Neigung,
+Zoom und Verschieben) möglich. Die Höhen beziehen sich auf den ersten vorhandenen
+GPS-Höhenwert; fehlende Werte und Tracksegmente bleiben als Lücken erhalten.
+
+Die Darstellung arbeitet offline und enthält noch keinen Straßenkartenhintergrund.
+Der SI-TL1 enthält keine GPS-Koordinaten. GPX-Spuren werden unabhängig von den
+Loggeraufnahmen angezeigt; es wird keine automatische zeitliche Zuordnung
+behauptet. Ein konkretes GPS-fähiges Loggerprotokoll kann später über den getrennten
+GPS-Datenkern angebunden werden.

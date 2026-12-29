@@ -12,7 +12,7 @@ internal sealed class RecordingPlot : UserControl
 
     public RecordingPlot() => Content = _plot;
 
-    public void Show(RecordingInput? source, Recording? recording, int channel)
+    public void Show(RecordingInput? source, Recording? recording, int channel, double? estimatedOpeningSeconds, double? peakSeconds = null)
     {
         _plot.Plot.Clear();
         if (source is null || recording is null || recording.Samples.Count == 0)
@@ -32,6 +32,20 @@ internal sealed class RecordingPlot : UserControl
         };
 
         _plot.Plot.Add.Scatter(x, y).MarkerSize = x.Length == 1 ? 5 : 0;
+        if (estimatedOpeningSeconds is double seconds)
+        {
+            var marker = _plot.Plot.Add.VerticalLine(seconds);
+            marker.LinePattern = ScottPlot.LinePattern.Dotted;
+            marker.Text = "Schirmfahrt (geschätzt)";
+        }
+        if (channel == 3 && peakSeconds is double peak)
+        {
+            var marker = _plot.Plot.Add.VerticalLine(peak);
+            marker.Color = ScottPlot.Colors.Orange;
+            marker.LinePattern = ScottPlot.LinePattern.Dashed;
+            marker.Text = "Beschleunigungsmaximum";
+            marker.LabelOppositeAxis = true;
+        }
         _plot.Plot.XLabel("Zeit seit Aufnahmebeginn (s)");
         _plot.Plot.YLabel(label);
         _plot.Plot.Axes.AutoScale();

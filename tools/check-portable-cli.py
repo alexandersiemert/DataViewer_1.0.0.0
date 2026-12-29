@@ -25,6 +25,9 @@ with TemporaryDirectory() as directory:
     recordings = json.loads(summary.stdout)["recordings"]
     assert len(recordings) == 3, summary.stdout
     assert all(r["samples"] > 0 for r in recordings), summary.stdout
+    assert all(r["jumpDetected"] is False for r in recordings), summary.stdout
+    assert all(r["estimatedCanopyTransitionSeconds"] is None for r in recordings), summary.stdout
+    assert all(r["openingWindowPeakSeconds"] is None for r in recordings), summary.stdout
 
     output = work / "erste.csv"
     result = cli("export", source, 1, output)
